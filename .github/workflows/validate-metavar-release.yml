@@ -1,0 +1,93 @@
+name: Validate Gooey 1.0.10 metavar fix
+on:
+  push:
+    branches: [validate/1014-release-1.0.10]
+permissions:
+  contents: read
+jobs:
+  full-suite:
+    uses: scikit-package/release-scripts/.github/workflows/_tests-on-pr-no-codecov.yml@v0
+    with:
+      project: Gooey
+      c_extension: false
+      headless: true
+  focused:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Test actual parser and constraints without GUI dependencies
+        run: |
+          cd candidate
+          python - <<'PY'
+          import pathlib, sys, types, unittest
+          root = pathlib.Path.cwd()
+          package = types.ModuleType("gooey")
+          package.__path__ = [str(root / "gooey")]
+          sys.modules["gooey"] = package
+          from gooey.python_bindings.gooey_parser import GooeyParser
+          package.GooeyParser = GooeyParser
+          sys.path.insert(0, str(root / "gooey" / "tests"))
+          result = unittest.TextTestRunner(verbosity=2).run(
+              unittest.defaultTestLoader.loadTestsFromName("test_metavar_validation"))
+          if result.testsRun != 5 or not result.wasSuccessful():
+              raise SystemExit(1)
+          PY
+  baseline-proof:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+      - uses: actions/checkout@v4
+        with:
+          ref: 06e3ea218e8b87aa65bc140a5dcd4610f6b2a341
+          path: baseline
+      - uses: actions/checkout@v4
+        with:
+          ref: ffd0d1574d65475856fd5dbbe9a0b00f8e403cfd
+          path: old-pr
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Compare release base, old PR and updated parser
+        run: |
+          for source in baseline old-pr candidate; do
+            SOURCE="$source" python - <<'PY'
+          import os, pathlib, sys, types
+          source = os.environ["SOURCE"]
+          path = pathlib.Path.cwd() / source
+          package = types.ModuleType("gooey")
+          package.__path__ = [str(path / "gooey")]
+          sys.modules["gooey"] = package
+          from gooey.python_bindings.gooey_parser import GooeyParser
+          for container in ("group", "mutex"):
+              parser = GooeyParser()
+              target = parser.add_argument_group("size") if container == "group" else parser.add_mutually_exclusive_group()
+              try:
+                  target.add_argument("--p", metavar=("amount",), help="50% done")
+                  accepted = parser.parse_args(["--p", "10"]).p == "10"
+              except ValueError as exc:
+                  print(source, container, type(exc).__name__, str(exc))
+                  accepted = False
+              assert accepted == (source != "old-pr"), (source, container, accepted)
+              parser = GooeyParser()
+              target = parser.add_argument_group("size") if container == "group" else parser.add_mutually_exclusive_group()
+              try:
+                  target.add_argument("--p", nargs=3, metavar=("a", "b"))
+                  rejected = False
+              except ValueError as exc:
+                  rejected = "length of metavar tuple does not match nargs" in str(exc)
+                  print(source, container, str(exc))
+              assert rejected == (source != "baseline"), (source, container, rejected)
+          print(source, "compatibility and metavar checks passed")
+          PY
+          done
